@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sopi</title>
+<style>
+  :root{--bg:#f6f8fb;--card:#fff;--accent:#0b76ff}
+  body{font-family:Inter,Arial,Helvetica,sans-serif;margin:0;background:var(--bg);color:#111;padding:18px}
+  h1{font-size:20px;margin:6px 0 12px}
+  .top{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  video{width:100%;max-width:560px;border-radius:8px;border:1px solid #ddd;background:#000;display:block}
+  .controls{display:flex;gap:8px;align-items:center}
+  button{background:var(--accent);color:#fff;border:none;padding:10px 14px;border-radius:8px;cursor:pointer;font-weight:600}
+  button.secondary{background:#fff;color:var(--accent);border:1px solid #cde1ff}
+  #msg{color:#444;font-size:13px}
+  #ocrProgress{font-size:13px;color:#666;margin-left:8px}
+  #items{margin-top:18px}
+  .item{display:flex;gap:12px;align-items:center;padding:12px;background:var(--card);border-radius:10px;margin-bottom:10px;box-shadow:0 4px 12px rgba(15,23,42,0.06)}
+  .thumb{width:112px;height:80px;object-fit:cover;border-radius:6px;background:#eee;border:1px solid #eee}
+  .meta{flex:1}
+  .meta b{display:inline-block}
+  .small{font-size:13px;color:#666}
+  .actions{display:flex;gap:8px}
+  .actions button{background:#fff;color:var(--accent);border:1px solid #eee;padding:8px 10px;border-radius:8px}
+
+  /* modal moderne */
+  .modal-backdrop{position:fixed;inset:0;background:rgba(12,20,40,0.45);display:none;align-items:center;justify-content:center;z-index:60}
+  .modal{width:100%;max-width:420px;background:var(--card);padding:18px;border-radius:12px;box-shadow:0 10px 30px rgba(12,20,40,0.2)}
+  .modal h3{margin:0 0 8px}
+  .modal .field{margin-top:10px}
+  .modal input{width:100%;padding:10px;border-radius:8px;border:1px solid #e6eefc}
+  .modal .row{display:flex;gap:8px;margin-top:12px}
+  .modal .btn-primary{flex:1;background:var(--accent);color:#fff;border:none;padding:10px;border-radius:8px}
+  .modal .btn-cancel{flex:1;background:#fff;color:#0b76ff;border:1px solid #e6eefc;padding:10px;border-radius:8px}
+  .modal .hint{font-size:13px;color:#666;margin-top:8px}
+
+  footer{margin-top:8px;font-size:13px;color:#666}
+</style>
+
+<!-- CDNs -->
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="https://unpkg.com/quagga/dist/quagga.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@4.0.2/dist/tesseract.min.js"></script>
+</head>
+<body>
+  <h1>sopi projet</h1>
+  <div class="top">
+    <div style="flex:1">
+      <video id="video" autoplay playsinline muted></video>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+        <div class="controls">
+          <button id="startBtn">scan start</button>
+          <button id="stopBtn" class="secondary" disabled>stop</button>
+          <!-- <div class="sopi "></div> -->
+        </div>
+        <div id="msg" class="small"></div>
+        <div id="ocrProgress" class="small"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="items">
+    <h2 style="margin-top:18px">list of scan product</h2>
+    <div id="list"></div>
+  </div>
+
+  <!-- Modal moderne pour saisie Nom + Pays quand country inconnu -->
+  <div id="modalBackdrop" class="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true">
+      <h3>missing information</h3>
+      <div class="small">The country could not be automatically determined. Please enter the country, product name, net weight, and gross weight..</div>
+      <div class="field">
+        <label class="small">Parts number</label>
+        <input id="modalName" placeholder="Eg: Eau minérale" />
+      </div>
+      <div class="field">
+        <label class="small">Made in</label>
+        <input id="modalCountry" placeholder="Eg: France" />
+      </div>
+      <div class="field">
+        <label class="small">Net weight</label>
+       
+        <input type="number" id="modalCountry"  min="10" max="100" />
+      </div>
+       <div class="field">
+        <label class="small">Gross weight</label>
+        
+        <input type="number" id="modalCountry"  min="10" max="100" />
+      </div>
+
+      <div class="hint">If the numeric code is not detected, click on "Film the numbers" and point the camera at the numbers below the code.</div>
+      <div class="row" style="margin-top:10px">
+        <button id="modalFilm" class="btn-cancel">Filming the numbers</button>
+        <button id="modalSave" class="btn-primary">ok</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+// --- éléments DOM ---
+const video = document.getElementById('video');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const msgEl = document.getElementById('msg');
+const progressEl = document.getElementById('ocrProgress');
+const listEl = document.getElementById('list');
+const modal = document.getElementById('modalBackdrop');
+const modalName = document.getElementById('modalName');
+const modalCountry = document.getElementById('modalCountry');
+const modalSave = document.getElementById('modalSave');
+const modalCancel = document.getElementById('modalFilm');
+
+let stream = null; let scanning = false; let rafId = null;
+const canvas = document.createElement('canvas'); const ctx = canvas.getContext('2d');
+let pendingAdd = null; // buffer quand modal demande saisie
+let filming = false; // état quand on filme pour extraire chiffres
+
+function setMsg(t){ msgEl.textContent = t || ''; }
+function setProgress(t){ progressEl.textContent = t || ''; }
+function formatDate(d){ return d.toLocaleString(); }
+
+function eanToCountry(ean){
+  if(!ean || ean.length < 3) return 'Inconnu';
+  const prefix = parseInt(ean.substring(0,3),10);
+  const ranges = [ [[0,19],'USA & Canada'],[[30,37],'France'],[[40,44],'Allemagne'],[[49,49],'Japon'],[[50,59],'UK'],[[64,64],'Finlande'],[[70,70],'Norvège'],[[76,76],'Suisse'],[[80,83],'Espagne'],[[87,87],'Pays-Bas'],[[90,99],'Hong Kong/Chine?'],[[690,699],'Chine'],[[880,880],'Corée du Sud'],[[500,509],'Royaume-Uni'] ];
+  for(const [rng,label] of ranges){ if(prefix >= rng[0] && prefix <= rng[1]) return label; }
+  return 'Inconnu';
+}
+
+function addItem({photo, name, code, ean, country}){
+  const div = document.createElement('div'); div.className='item';
+  div.innerHTML = `
+    <img class="thumb" src="${photo || ''}" alt="photo" />
+    <div class="meta">
+      <div><b>${name || '—'}</b> <span class="small">${formatDate(new Date())}</span></div>
+      <div class="small">Code détecté: <b>${code || '—'}</b> • EAN: <b>${ean || '—'}</b> • Pays: <b>${country || '—'}</b></div>
+    </div>
+    <div class="actions"><button>Supprimer</button></div>
+  `;
+  const del = div.querySelector('button'); del.addEventListener('click', ()=>div.remove());
+  listEl.prepend(div);
+}
+
+/* OCR via Tesseract : on récupère chiffres dans zone basse */
+async function doOCR(imageDataURL){
+  setProgress('OCR : chargement...');
+  try{
+    const worker = Tesseract.createWorker({ logger: m => {
+      if(m.status === 'recognizing text' && m.progress) setProgress('OCR : ' + Math.round(m.progress*100) + '%');
+    }});
+    await worker.load(); await worker.loadLanguage('eng'); await worker.initialize('eng');
+    setProgress('OCR : reconnaissance...');
+    const { data: { text } } = await worker.recognize(imageDataURL);
+    await worker.terminate(); setProgress('');
+    const digits = (text.match(/\d{6,}/g) || []).map(s=>s.replace(/\D/g,''));
+    return digits.length ? digits[0] : (text.trim() ? text.trim() : null);
+  }catch(e){ setProgress(''); console.error(e); return null; }
+}
+
+function cropBottom(imageBitmap){
+  const w=imageBitmap.width, h=imageBitmap.height;
+  const cropH = Math.max(40, Math.floor(h*0.28)); const cropY = h - cropH;
+  const c = document.createElement('canvas'); c.width = w; c.height = cropH;
+  const cctx = c.getContext('2d'); cctx.drawImage(imageBitmap,0,cropY,w,cropH,0,0,w,cropH);
+  return c.toDataURL('image/png');
+}
+
+function quaggaDecodeFromDataURL(dataUrl){
+  return new Promise((resolve)=>{
+    try{
+      Quagga.decodeSingle({ src: dataUrl, numOfWorkers:0,inputStream:{size:800},decoder:{readers:["ean_reader","ean_8_reader","code_128_reader","upc_reader","code_39_reader"]} }, function(res){
+        if(res && res.codeResult && res.codeResult.code) resolve(res.codeResult.code); else resolve(null);
+      });
+    }catch(e){ resolve(null); }
+  });
+}
+
+async function createImageBitmapFromDataURL(dataURL){ const res = await fetch(dataURL); const blob = await res.blob(); return await createImageBitmap(blob); }
+
+function extractDigitsFromString(s){ if(!s) return null; const m = s.match(/\d{6,13}/); return m ? m[0] : null; }
+
+/* Film loop to capture digits explicitly when QR doesn't contain digits */
+async function filmForDigits(timeoutMs = 8000){
+  if(!stream) return null;
+  setMsg('Filming: pointez la caméra sur les chiffres imprimés...');
+  filming = true;
+  const start = Date.now();
+  while(filming && (Date.now() - start) < timeoutMs){
+    // capture frame
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight; ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    const photoData = canvas.toDataURL('image/jpeg',0.85);
+    const bitmap = await createImageBitmapFromDataURL(photoData);
+    const bottom = cropBottom(bitmap);
+    const ocr = await doOCR(bottom);
+    const digits = extractDigitsFromString(ocr);
+    if(digits){ setMsg('Chiffres détectés : ' + digits); filming = false; return {digits, photo: photoData}; }
+    // small delay
+    await new Promise(r=>setTimeout(r,500));
+  }
+  filming = false;
+  setMsg('Aucun chiffre détecté pendant lenregistrement.');
+  return null;
+}
+
+async function processDetected(codeVal, photoData){
+  // prefer digits inside QR or codeVal
+  let digits = extractDigitsFromString(codeVal);
+  if(digits){
+    const country = eanToCountry(digits);
+    const nameCandidate = (codeVal && !/\d{6,13}/.test(codeVal)) ? codeVal : '';
+    if(country === 'Inconnu'){
+      pendingAdd = {photo: photoData, name: nameCandidate, code: codeVal, ean: digits, country}; openModal();
+    } else {
+      addItem({photo: photoData, name: nameCandidate, code: codeVal, ean: digits, country}); setMsg('Produit ajouté (EAN depuis QR).');
+    }
+    return;
+  }
+
+  // try OCR from bottom of photo
+  const bitmap = await createImageBitmapFromDataURL(photoData);
+  const bottom = cropBottom(bitmap);
+  const ocrText = await doOCR(bottom);
+  const digits2 = extractDigitsFromString(ocrText);
+  if(digits2){ const country = eanToCountry(digits2); const nameCandidate = (codeVal && !/\d{6,13}/.test(codeVal)) ? codeVal : ''; if(country === 'Inconnu'){ pendingAdd = {photo: photoData, name: nameCandidate, code: codeVal, ean: digits2, country}; openModal(); } else { addItem({photo: photoData, name: nameCandidate, code: codeVal, ean: digits2, country}); setMsg('Produit ajouté (EAN depuis OCR).'); } return; }
+
+  // no digits at all → open modal but offer filming
+  pendingAdd = {photo: photoData, name: (codeVal && !/\d{6,13}/.test(codeVal)) ? codeVal : '', code: codeVal, ean: null, country: 'Inconnu'};
+  openModal();
+}
+
+async function scanLoop(){
+  if(!scanning) return; if(video.readyState < 2){ rafId = requestAnimationFrame(scanLoop); return; }
+  canvas.width = video.videoWidth; canvas.height = video.videoHeight; ctx.drawImage(video,0,0,canvas.width,canvas.height);
+  const imageData = ctx.getImageData(0,0,canvas.width,canvas.height);
+
+  // 1) BarcodeDetector natif
+  if('BarcodeDetector' in window){
+    try{
+      const detector = new BarcodeDetector();
+      const codes = await detector.detect(video);
+      if(codes && codes.length){ scanning = false; stopStream(); const codeVal = codes[0].rawValue; const photo = canvas.toDataURL('image/jpeg',0.8); await processDetected(codeVal, photo); return; }
+    }catch(e){}
+  }
+
+  // 2) jsQR
+  try{
+    const qr = jsQR(imageData.data, canvas.width, canvas.height);
+    if(qr && qr.data){ scanning = false; stopStream(); const codeVal = qr.data; const photo = canvas.toDataURL('image/jpeg',0.8); await processDetected(codeVal, photo); return; }
+  }catch(e){}
+
+  // 3) Quagga fallback
+  try{
+    const dataUrl = canvas.toDataURL('image/png'); const code = await quaggaDecodeFromDataURL(dataUrl);
+    if(code){ scanning = false; stopStream(); const codeVal = code; const photo = dataUrl; await processDetected(codeVal, photo); return; }
+  }catch(e){}
+
+  rafId = requestAnimationFrame(scanLoop);
+}
+
+// modal logic
+function openModal(){ modal.style.display='flex'; modalName.value = pendingAdd.name || ''; modalCountry.value = ''; modalName.focus(); }
+function closeModal(){ modal.style.display='none'; pendingAdd = null; }
+modalCancel.addEventListener('click', async ()=>{
+  // film for digits
+  modalCancel.disabled = true; modalSave.disabled = true;
+  const res = await filmForDigits(10000);
+  modalCancel.disabled = false; modalSave.disabled = false;
+  if(res){ // populate ean and photo
+    pendingAdd.ean = res.digits; pendingAdd.photo = res.photo; pendingAdd.country = eanToCountry(res.digits);
+    if(pendingAdd.country === 'Inconnu'){
+      // still unknown, keep modal open for manual country
+      modalCountry.value = '';
+      modalName.value = pendingAdd.name || '';
+      setMsg('Filming trouvé, indique le pays et nom puis validez.');
+      return;
+    }
+    // auto add
+    addItem({photo: pendingAdd.photo, name: pendingAdd.name, code: pendingAdd.code, ean: pendingAdd.ean, country: pendingAdd.country});
+    closeModal(); setMsg('Produit ajouté (EAN détecté via film).');
+  } else {
+    setMsg('Aucun chiffre détecté lors du filmage. Merci de saisir manuellement.');
+  }
+});
+modalSave.addEventListener('click', ()=>{
+  const name = modalName.value.trim() || pendingAdd.name || '—';
+  const country = modalCountry.value.trim() || 'Inconnu';
+  addItem({ photo: pendingAdd.photo, name, code: pendingAdd.code, ean: pendingAdd.ean, country });
+  closeModal(); setMsg('Produit ajouté (saisie manuelle).');
+});
+
+async function start(){ try{ setMsg('Demande caméra...'); setProgress(''); startBtn.disabled = true; stopBtn.disabled = false; stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width:{ideal:1280}, height:{ideal:720} }, audio:false }); video.srcObject = stream; await video.play(); scanning = true; setMsg('Scan en cours... (bonne lumière)'); scanLoop(); }catch(e){ console.error(e); setMsg('Erreur accès caméra: ' + (e.message||e)); startBtn.disabled = false; stopBtn.disabled = true; }}
+function stopStream(){ scanning = false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; } if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } stopBtn.disabled = true; startBtn.disabled = false; setProgress(''); setMsg('Arrêté'); }
+
+startBtn.addEventListener('click', ()=>{ if(!scanning) start(); });
+stopBtn.addEventListener('click', ()=>{ stopStream(); });
+
+</script>
+</body>
+</html>
